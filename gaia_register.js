@@ -695,6 +695,11 @@ function renderProducts() {
     return true;
   });
 
+  // フードのタブ（検索中を除く）は、犬／猫で絞り込んでリスト表示にする（2026-12）
+  const foodMode = !q && isFoodCategory(state.activeCategory);
+  updateFoodSpeciesBar(foodMode);
+  grid.classList.toggle("food-list", foodMode);
+
   // グループ化：モーダルグループ列が同じものを1タイルに束ねる（一本化）
   // モーダルグループが空欄の行はそれぞれ単独タイル
   const groups = new Map();
@@ -705,12 +710,23 @@ function renderProducts() {
     groups.get(key).push(p);
   });
 
-  if (groups.size === 0) {
+  let groupList = Array.from(groups.values());
+  if (foodMode) {
+    const sp = state.foodSpecies;
+    groupList = groupList.filter(g => {
+      const s = foodSpeciesOf(g);
+      return sp === "猫" ? s.cat : s.dog;
+    });
+    const countEl = document.getElementById("foodSpeciesCount");
+    if (countEl) countEl.textContent = `${sp}用を表示中（${groupList.length}件）`;
+  }
+
+  if (groupList.length === 0) {
     setProductGridHtml(grid, `<div class="empty-products">該当する商品がありません</div>`);
     return;
   }
 
-  const gridHtml = Array.from(groups.values())
+  const gridHtml = groupList
     .sort((a, b) => {
       // 第一キー：group（診療を先、薬・物販を後）
       const ga = a[0].group === "診療" ? 0 : 1;
@@ -720,61 +736,175 @@ function renderProducts() {
       return (a[0].order || 9999) - (b[0].order || 9999);
     })
     .map(group => {
-      const p = group[0];
-      const color = getCategoryColor(p.category, p.color);
-      const isMG = (p.modalGroup || "").trim() !== "";
-
-      // モーダルグループで束ねられている（複数行）：区分選択 or 複数選択モーダル
-      if (isMG && group.length > 1) {
-        // 数量タイプに「複数選択」が入っているグループは複数選択モーダル
-        const isMultiPick = group.some(x => (x.qtyType || "").toString().trim() === "複数選択");
-        if (isMultiPick) {
-          return `<div class="product-tile" style="--tile-color:${color}" onclick="openMultiPickModal('${escapeHtml(p.modalGroup)}')">
-            <span class="tile-multidose">☑</span>
-            <div class="tile-name">${escapeHtml(p.modalGroup)}</div>
-            <div class="tile-dose">${group.length}項目・複数選択可</div>
-          </div>`;
-        }
-        // グループ内に計算式／時価の品目があればタイルにもマークを出す
-        const grpFormula = group.some(hasFormula) ? `<span class="tile-formula">計</span>` : "";
-        const grpPrice = (!grpFormula && group.some(hasGigiSame)) ? `<span class="tile-formula">¥</span>` : "";
-        return `<div class="product-tile" style="--tile-color:${color}" onclick="openDoseModalByGroup('${escapeHtml(p.modalGroup)}')">
-          ${grpFormula}${grpPrice}
-          <span class="tile-multidose">▾</span>
-          <div class="tile-name">${escapeHtml(p.modalGroup)}</div>
-          <div class="tile-dose">${group.length}種類</div>
-        </div>`;
-      }
-
-      // 単独行：計算式 > 時価(gigi:same) > 担当者選択 > 薬・物販数量入力 > 通常 の優先で分岐
-      // 薬・物販でも数量タイプ(H列)が空欄なら数量モーダルを出さずダイレクト追加
-      //（フード等：1タップ1個。3個なら3回タップの運用）
-      const needFormula = hasFormula(p);
-      const needPriceInput = !needFormula && hasGigiSame(p);
-      // 担当者選択は計算式・時価とも併用できる（金額確定後に担当者を選ぶ2段階）。
-      // タイルのタップ先は金額入力側だが、担当者選択が必要なことは「担」印で示す。
-      const needStaffPick = isStaffPick(p);
-      const staffPickFirst = needStaffPick && !needFormula && !needPriceInput;
-      const hasQtyType = (p.qtyType || "").toString().trim() !== "";
-      const needDrugQty = !needFormula && !needPriceInput && !needStaffPick && p.group === "薬・物販" && hasQtyType;
-      const clickAction = needFormula ? `openFormulaModal(${p.id})`
-                        : needPriceInput ? `openPriceModal(${p.id})`
-                        : staffPickFirst ? `openStaffPickModal(${p.id})`
-                        : needDrugQty ? `openDrugQtyModal(${p.id})`
-                        : `addToCartById(${p.id})`;
-      const pickMark = needStaffPick ? `<span class="tile-staffpick">担</span>` : "";
-      const priceMark = needPriceInput ? `<span class="tile-formula">¥</span>` : "";
-      const formulaMark = needFormula ? `<span class="tile-formula">計</span>` : "";  // 【第3弾】
-      const doseLine = p.dose ? `<div class="tile-dose">${escapeHtml(p.dose)}</div>` : "";
-
-      return `<div class="product-tile" style="--tile-color:${color}" data-product-id="${p.id}" onclick="${clickAction}">
-        ${pickMark}${priceMark}${formulaMark}
-        <div class="tile-name">${escapeHtml(p.name)}</div>
-        ${doseLine}
-        <div class="tile-price">${yenDisp(p.price)}${unitSuffix(p.unit)}</div>
-      </div>`;
+      const it = buildProductItem(group);
+      return foodMode ? renderFoodRow(it) : renderProductTile(it);
     }).join("");
   setProductGridHtml(grid, gridHtml);
+}
+
+// 1タイル（または1行）分の中身を組み立てる。タイル表示とフードのリスト表示で共通。
+// 戻り値：{ color, click, marks, name, dose, price, kind, dataId }
+//   kind：「multi」（複数選択）／「group」（区分選択）／「solo」（単独）
+function buildProductItem(group) {
+  const p = group[0];
+  const color = getCategoryColor(p.category, p.color);
+  const isMG = (p.modalGroup || "").trim() !== "";
+
+  // モーダルグループで束ねられている（複数行）：区分選択 or 複数選択モーダル
+  if (isMG && group.length > 1) {
+    // 数量タイプに「複数選択」が入っているグループは複数選択モーダル
+    const isMultiPick = group.some(x => (x.qtyType || "").toString().trim() === "複数選択");
+    if (isMultiPick) {
+      return {
+        kind: "multi", color, name: p.modalGroup,
+        click: `openMultiPickModal('${escapeHtml(p.modalGroup)}')`,
+        marks: `<span class="tile-multidose">☑</span>`,
+        dose: `${group.length}項目・複数選択可`, price: ""
+      };
+    }
+    // グループ内に計算式／時価の品目があればタイルにもマークを出す
+    const grpFormula = group.some(hasFormula) ? `<span class="tile-formula">計</span>` : "";
+    const grpPrice = (!grpFormula && group.some(hasGigiSame)) ? `<span class="tile-formula">¥</span>` : "";
+    return {
+      kind: "group", color, name: p.modalGroup,
+      click: `openDoseModalByGroup('${escapeHtml(p.modalGroup)}')`,
+      marks: `${grpFormula}${grpPrice}\n          <span class="tile-multidose">▾</span>`,
+      dose: `${group.length}種類`, price: ""
+    };
+  }
+
+  // 単独行：計算式 > 時価(gigi:same) > 担当者選択 > 薬・物販数量入力 > 通常 の優先で分岐
+  // 薬・物販でも数量タイプ(H列)が空欄なら数量モーダルを出さずダイレクト追加
+  //（フード等：1タップ1個。3個なら3回タップの運用）
+  const needFormula = hasFormula(p);
+  const needPriceInput = !needFormula && hasGigiSame(p);
+  // 担当者選択は計算式・時価とも併用できる（金額確定後に担当者を選ぶ2段階）。
+  // タイルのタップ先は金額入力側だが、担当者選択が必要なことは「担」印で示す。
+  const needStaffPick = isStaffPick(p);
+  const staffPickFirst = needStaffPick && !needFormula && !needPriceInput;
+  const hasQtyType = (p.qtyType || "").toString().trim() !== "";
+  const needDrugQty = !needFormula && !needPriceInput && !needStaffPick && p.group === "薬・物販" && hasQtyType;
+  const clickAction = needFormula ? `openFormulaModal(${p.id})`
+                    : needPriceInput ? `openPriceModal(${p.id})`
+                    : staffPickFirst ? `openStaffPickModal(${p.id})`
+                    : needDrugQty ? `openDrugQtyModal(${p.id})`
+                    : `addToCartById(${p.id})`;
+  const pickMark = needStaffPick ? `<span class="tile-staffpick">担</span>` : "";
+  const priceMark = needPriceInput ? `<span class="tile-formula">¥</span>` : "";
+  const formulaMark = needFormula ? `<span class="tile-formula">計</span>` : "";  // 【第3弾】
+  return {
+    kind: "solo", color, name: p.name, dataId: p.id, click: clickAction,
+    marks: `${pickMark}${priceMark}${formulaMark}`,
+    dose: p.dose || "", price: `${yenDisp(p.price)}${unitSuffix(p.unit)}`
+  };
+}
+
+// 従来のタイル表示（フード以外のタブと、検索結果）
+function renderProductTile(it) {
+  if (it.kind === "multi") {
+    return `<div class="product-tile" style="--tile-color:${it.color}" onclick="${it.click}">
+            ${it.marks}
+            <div class="tile-name">${escapeHtml(it.name)}</div>
+            <div class="tile-dose">${it.dose}</div>
+          </div>`;
+  }
+  if (it.kind === "group") {
+    return `<div class="product-tile" style="--tile-color:${it.color}" onclick="${it.click}">
+          ${it.marks}
+          <div class="tile-name">${escapeHtml(it.name)}</div>
+          <div class="tile-dose">${it.dose}</div>
+        </div>`;
+  }
+  const doseLine = it.dose ? `<div class="tile-dose">${escapeHtml(it.dose)}</div>` : "";
+  return `<div class="product-tile" style="--tile-color:${it.color}" data-product-id="${it.dataId}" onclick="${it.click}">
+        ${it.marks}
+        <div class="tile-name">${escapeHtml(it.name)}</div>
+        ${doseLine}
+        <div class="tile-price">${it.price}</div>
+      </div>`;
+}
+
+// ===== フードのタブ：犬／猫の切り替えとリスト表示（2026-12） =====
+// フード（228タイル、品名が長い）は、タイルだと1枚が3行になって探しにくいので、
+// 犬／猫で絞り込み、1行1品の2列リストで出す。検索中は従来どおりのタイル表示。
+// 犬／猫の選択は、この端末のブラウザが覚えておく（前回選んだほうで開く）。
+const FOOD_CATEGORY_KEYS = ["フード", "フード・サプリ"].map(catKey);
+const FOOD_SPECIES_STORAGE_KEY = "gaia_food_species";
+const FOOD_SPECIES_COLOR = { "犬": "#3E9B66", "猫": "#D0605E" };   // 犬＝緑、猫＝赤（濃すぎない中間の色）
+
+function isFoodCategory(c) {
+  return FOOD_CATEGORY_KEYS.includes(catKey(c));
+}
+
+state.foodSpecies = (function () {
+  try {
+    const v = localStorage.getItem(FOOD_SPECIES_STORAGE_KEY);
+    return (v === "猫") ? "猫" : "犬";
+  } catch (e) { return "犬"; }
+})();
+
+function setFoodSpecies(sp) {
+  state.foodSpecies = (sp === "猫") ? "猫" : "犬";
+  try { localStorage.setItem(FOOD_SPECIES_STORAGE_KEY, state.foodSpecies); } catch (e) {}
+  renderProducts();
+}
+
+// タイル（＝1行）が犬・猫のどちらに出るかを決める。戻り値 { dog, cat }（両方 true なら両方に出す）
+//   1. メモ欄の印 food:犬 / food:猫 / food:犬猫（まとめた品目は、どれか1行にあれば有効）
+//   2. 表示名 → 品名 → サブカテゴリの順に、「犬・ドッグ」「猫・キャット」が入っているかを見る
+//      （最初に手がかりがあったところで決める。両方入っていれば両方）
+//   3. どこからも決まらなければ両方に出す（どちらにも出ない商品を作らないため）
+function foodSpeciesOf(group) {
+  for (const p of group) {
+    const m = (p.memo || "").match(/food:(犬猫|猫犬|犬|猫)/);
+    if (m) return { dog: m[1].includes("犬"), cat: m[1].includes("猫") };
+  }
+  const p0 = group[0];
+  const texts = [ (p0.modalGroup || "").trim() || p0.name ]
+    .concat(group.map(p => p.name))
+    .concat(group.map(p => p.subcategory));
+  for (const t of texts) {
+    const s = String(t || "").normalize("NFKC");
+    const dog = /犬|ドッグ/.test(s);
+    const cat = /猫|キャット/.test(s);
+    if (dog || cat) return { dog, cat };
+  }
+  return { dog: true, cat: true };
+}
+
+// 選んでいる動物と同じ「犬」「猫」「犬用」「猫用」が名前の頭にあれば省く。
+// 「犬猫A/D 缶」のような両方向けの頭や、途中の語は残す。省いて空になるなら元のまま。
+function shortenFoodName(name, species) {
+  const s = String(name || "");
+  const re = species === "猫" ? /^猫(用)?(?!犬)\s*/ : /^犬(用)?(?!猫)\s*/;
+  const out = s.replace(re, "");
+  return out.trim() ? out : s;
+}
+
+function renderFoodRow(it) {
+  const sp = state.foodSpecies;
+  const name = shortenFoodName(it.name, sp);
+  const dataAttr = (it.kind === "solo") ? ` data-product-id="${it.dataId}"` : "";
+  const sub = it.dose ? `<span class="food-sub">${escapeHtml(it.dose)}</span>` : "";
+  const right = it.price ? `<span class="food-price">${it.price}</span>` : "";
+  return `<div class="food-row" style="--tile-color:${FOOD_SPECIES_COLOR[sp]}"${dataAttr} onclick="${it.click}">
+        <span class="food-name">${escapeHtml(name)}</span>${sub}${right}<span class="food-marks">${it.marks}</span>
+      </div>`;
+}
+
+// 犬／猫の切り替えバーの表示と、ボタンの色
+function updateFoodSpeciesBar(show) {
+  const bar = document.getElementById("foodSpeciesBar");
+  if (!bar) return;
+  bar.classList.toggle("hidden", !show);
+  if (!show) return;
+  const sp = state.foodSpecies;
+  bar.style.setProperty("--species-color", FOOD_SPECIES_COLOR[sp]);
+  bar.querySelectorAll(".species-btn").forEach(b => {
+    const on = b.dataset.species === sp;
+    b.classList.toggle("active", on);
+    b.style.setProperty("--btn-color", FOOD_SPECIES_COLOR[b.dataset.species]);
+  });
 }
 
 // 商品一覧の中身を差し替える。中身が前回と同じなら DOM に触らない。
