@@ -873,12 +873,13 @@ function foodSpeciesOf(group) {
 }
 
 // 選んでいる動物と同じ「犬」「猫」「犬用」「猫用」が名前の頭にあれば省く。
-// 「犬猫A/D 缶」のような両方向けの頭や、途中の語は残す。省いて空になるなら元のまま。
+// 「犬猫A/D 缶」のような両方向けの頭や、途中の語は残す。
+// 省いた残りが2文字以下なら元のまま（「犬缶」「猫缶」はそれ自体が商品名なので「缶」にしない）。
 function shortenFoodName(name, species) {
   const s = String(name || "");
   const re = species === "猫" ? /^猫(用)?(?!犬)\s*/ : /^犬(用)?(?!猫)\s*/;
   const out = s.replace(re, "");
-  return out.trim() ? out : s;
+  return out.trim().length > 2 ? out : s;
 }
 
 function renderFoodRow(it) {
