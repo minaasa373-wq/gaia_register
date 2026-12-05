@@ -740,7 +740,7 @@ function renderProducts() {
     }))
     .map(group => {
       const it = buildProductItem(group);
-      return foodMode ? renderFoodRow(it) : renderProductTile(it);
+      return foodMode ? renderFoodRow(it, foodNameParts(group).display) : renderProductTile(it);
     }).join("");
   setProductGridHtml(grid, gridHtml);
 }
@@ -875,50 +875,71 @@ function foodSpeciesOf(group) {
   return { dog: true, cat: true };
 }
 
-// リストに出す名前を短くする（表示だけ。カートや明細書の品名は正式名のまま）。
-//   1. 頭のメーカー名「ヒルズ」「ペットライン」を省く
-//      （サイズ違いをまとめた商品はE列の名前＝メーカー名なし、1つだけの商品はD列の品名＝メーカー名ありで、
-//        混在して見えるため揃える）
-//   2. 選んでいる動物と同じ「犬」「猫」「犬用」「猫用」が頭にあれば省く。
-//      「犬猫A/D 缶」のような両方向けの頭や、途中の語は残す。
-// どちらも、省いた残りが2文字以下なら省かない（「犬缶」「猫缶」はそれ自体が商品名なので「缶」にしない）。
-const FOOD_MAKER_PREFIX = /^(ヒルズ|ペットライン)[\s　]*/;
-function stripIfLong(s, re) {
-  const out = s.replace(re, "");
-  return out.trim().length > 2 ? out : s;
-}
-function shortenFoodName(name, species) {
-  let s = String(name || "");
-  s = stripIfLong(s, FOOD_MAKER_PREFIX);
-  s = stripIfLong(s, species === "猫" ? /^猫(用)?(?!犬)\s*/ : /^犬(用)?(?!猫)\s*/);
-  return s;
+// ----- フードのリストに出す名前と並び順（2026-12-05 整理） -----
+// 表示だけを変える。カートに入る名前・明細書の品名・検索は、マスタの正式名のまま。
+//
+// 名前の作り方（上から順に）
+//   1. 元の名前：サイズ違いをまとめた商品はE列（モーダルグループ）、1つだけの商品はD列（品名）
+//   2. メーカー名：頭の「ヒルズ」「ペットライン」をいったん外す。
+//      品名（D列）がヒルズの商品は、最後に頭へ「ヒルズ」を付け直す（E列に無くても付く）。
+//      ペットラインは付け直さない（省略）。
+//   3. ブランド名を短くする：「ドクターズ(　)ケア」→「Dr.'s Care」、「ドクターズ(　)ダイエット」→「Dr.'s Diet」
+//   4. 選んでいる動物の「犬」「猫」「犬用」「猫用」を省く。名前の頭か、ブランド名
+//      （Dr.'s Care／Dr.'s Care ウェット／Dr.'s Diet／JP）の直後にあるものだけ。「犬猫A/D」のような両方向けは残す。
+//   5. 4で省いた残りが2文字以下なら省かない（「犬缶」「猫缶」はそれ自体が商品名）
+//
+// 並び順：A→Z、その次に五十音。「ヒルズ」は飛ばして、その後ろの名前で比べる。
+//   漢字で始まる名前は読みが分からないので、M列（検索キーワード）の半角カナを読みにする。
+//   検索キーワードの頭の「ﾋﾙｽﾞ」「ﾍﾟｯﾄﾗｲﾝ」「ｲﾇ」「ﾈｺ」「ｲﾇﾖｳ」「ﾈｺﾖｳ」は、表示で省いた語なので読みからも省く。
+//   同じ読みのときはマスタの表示順。
+const FOOD_COLLATOR = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
+const FOOD_MAKER_RE = /^(ヒルズ|ペットライン)[\s　]*/;
+const FOOD_BRAND_RE = /^(Dr\.'s Care ウェット|Dr\.'s Care|Dr\.'s Diet|JP)[\s　]*/;
+
+// 戻り値：{ display: 画面に出す名前, sortKey: 並べるときに比べる文字列 }
+function foodNameParts(group) {
+  const p0 = group[0];
+  const isGrouped = (p0.modalGroup || "").trim() !== "" && group.length > 1;
+  const base = isGrouped ? p0.modalGroup.trim() : p0.name;
+  const isHills = group.some(p => /^ヒルズ/.test(String(p.name || "").trim()));
+
+  // 2. メーカー名を外す
+  let body = String(base || "").trim().replace(FOOD_MAKER_RE, "");
+  // 3. ブランド名を短くする（「ドクターズケアウェット」は「Dr.'s Care ウェット」）
+  body = body.replace(/^ドクターズ[\s　]*ケア[\s　]*/, "Dr.'s Care ")
+             .replace(/^ドクターズ[\s　]*ダイエット[\s　]*/, "Dr.'s Diet ")
+             .trim();
+  // 4・5. 犬・猫を省く（頭、またはブランド名の直後）
+  const sp = state.foodSpecies === "猫" ? "猫" : "犬";
+  const other = sp === "猫" ? "犬" : "猫";
+  const bm = body.match(FOOD_BRAND_RE);
+  const brand = bm ? bm[1] : "";
+  const rest = bm ? body.slice(bm[0].length) : body;
+  const restCut = rest.replace(new RegExp("^" + sp + "(用)?(?!" + other + ")[\\s　]*"), "");
+  if (restCut !== rest && restCut.trim().length > 2) {
+    body = brand ? (brand + " " + restCut) : restCut;
+  }
+  if (!body) body = String(base || "");
+
+  // 並べるときの文字列（ヒルズは付けない）
+  let sortKey = body;
+  if (/^[\u4E00-\u9FFF\u3005]/.test(body)) {
+    const kw = String(p0.keywords || "").normalize("NFKC").trim()
+      .replace(/^((ヒルズ|ペットライン|イヌネコ|イヌ|ネコ)(ヨウ)?[\s　]*)+/, "");
+    if (kw) sortKey = kw;
+  }
+  return { display: isHills ? ("ヒルズ " + body) : body, sortKey };
 }
 
-// フードのリストの並び順：A→Z、その次に五十音（表示している名前で比べる）。
-// 漢字で始まる名前は読みが分からないので、M列（検索キーワード）の半角カナを読みとして使う。
-// 検索キーワードの頭の「ｲﾇ」「ﾈｺ」「ｲﾇﾖｳ」「ﾈｺﾖｳ」「ﾋﾙｽﾞ」などは、表示名で省いた語に当たるので読みからも省く。
-// 同じ読みのときはマスタの表示順。
-const FOOD_COLLATOR = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
-function foodSortKey(group) {
-  const p = group[0];
-  const shown = shortenFoodName((p.modalGroup || "").trim() || p.name, state.foodSpecies);
-  if (/^[\u4E00-\u9FFF\u3005]/.test(shown)) {
-    let kw = String(p.keywords || "").normalize("NFKC").trim();
-    kw = kw.replace(/^((ヒルズ|ペットライン|イヌネコ|イヌ|ネコ)(ヨウ)?[\s　]*)+/, "");
-    if (kw) return kw;
-  }
-  return shown;
-}
 function sortFoodGroups(groupList) {
-  const keyed = groupList.map(g => ({ g, k: foodSortKey(g) }));
+  const keyed = groupList.map(g => ({ g, k: foodNameParts(g).sortKey }));
   keyed.sort((a, b) => FOOD_COLLATOR.compare(a.k, b.k) ||
                        ((a.g[0].order || 9999) - (b.g[0].order || 9999)));
   keyed.forEach((x, i) => { groupList[i] = x.g; });
 }
 
-function renderFoodRow(it) {
+function renderFoodRow(it, name) {
   const sp = state.foodSpecies;
-  const name = shortenFoodName(it.name, sp);
   const dataAttr = (it.kind === "solo") ? ` data-product-id="${it.dataId}"` : "";
   const sub = it.dose ? `<span class="food-sub">${escapeHtml(it.dose)}</span>` : "";
   const right = it.price ? `<span class="food-price">${it.price}</span>` : "";
