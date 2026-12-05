@@ -726,7 +726,10 @@ function renderProducts() {
     return;
   }
 
-  const gridHtml = groupList
+  // フードのリストは A→Z・五十音順（2026-12）。それ以外は従来どおり
+  if (foodMode) sortFoodGroups(groupList);
+
+  const gridHtml = (foodMode ? groupList : groupList
     .sort((a, b) => {
       // 第一キー：group（診療を先、薬・物販を後）
       const ga = a[0].group === "診療" ? 0 : 1;
@@ -734,7 +737,7 @@ function renderProducts() {
       if (ga !== gb) return ga - gb;
       // 第二キー：表示順
       return (a[0].order || 9999) - (b[0].order || 9999);
-    })
+    }))
     .map(group => {
       const it = buildProductItem(group);
       return foodMode ? renderFoodRow(it) : renderProductTile(it);
@@ -872,14 +875,45 @@ function foodSpeciesOf(group) {
   return { dog: true, cat: true };
 }
 
-// 選んでいる動物と同じ「犬」「猫」「犬用」「猫用」が名前の頭にあれば省く。
-// 「犬猫A/D 缶」のような両方向けの頭や、途中の語は残す。
-// 省いた残りが2文字以下なら元のまま（「犬缶」「猫缶」はそれ自体が商品名なので「缶」にしない）。
-function shortenFoodName(name, species) {
-  const s = String(name || "");
-  const re = species === "猫" ? /^猫(用)?(?!犬)\s*/ : /^犬(用)?(?!猫)\s*/;
+// リストに出す名前を短くする（表示だけ。カートや明細書の品名は正式名のまま）。
+//   1. 頭のメーカー名「ヒルズ」「ペットライン」を省く
+//      （サイズ違いをまとめた商品はE列の名前＝メーカー名なし、1つだけの商品はD列の品名＝メーカー名ありで、
+//        混在して見えるため揃える）
+//   2. 選んでいる動物と同じ「犬」「猫」「犬用」「猫用」が頭にあれば省く。
+//      「犬猫A/D 缶」のような両方向けの頭や、途中の語は残す。
+// どちらも、省いた残りが2文字以下なら省かない（「犬缶」「猫缶」はそれ自体が商品名なので「缶」にしない）。
+const FOOD_MAKER_PREFIX = /^(ヒルズ|ペットライン)[\s　]*/;
+function stripIfLong(s, re) {
   const out = s.replace(re, "");
   return out.trim().length > 2 ? out : s;
+}
+function shortenFoodName(name, species) {
+  let s = String(name || "");
+  s = stripIfLong(s, FOOD_MAKER_PREFIX);
+  s = stripIfLong(s, species === "猫" ? /^猫(用)?(?!犬)\s*/ : /^犬(用)?(?!猫)\s*/);
+  return s;
+}
+
+// フードのリストの並び順：A→Z、その次に五十音（表示している名前で比べる）。
+// 漢字で始まる名前は読みが分からないので、M列（検索キーワード）の半角カナを読みとして使う。
+// 検索キーワードの頭の「ｲﾇ」「ﾈｺ」「ｲﾇﾖｳ」「ﾈｺﾖｳ」「ﾋﾙｽﾞ」などは、表示名で省いた語に当たるので読みからも省く。
+// 同じ読みのときはマスタの表示順。
+const FOOD_COLLATOR = new Intl.Collator("ja", { numeric: true, sensitivity: "base" });
+function foodSortKey(group) {
+  const p = group[0];
+  const shown = shortenFoodName((p.modalGroup || "").trim() || p.name, state.foodSpecies);
+  if (/^[\u4E00-\u9FFF\u3005]/.test(shown)) {
+    let kw = String(p.keywords || "").normalize("NFKC").trim();
+    kw = kw.replace(/^((ヒルズ|ペットライン|イヌネコ|イヌ|ネコ)(ヨウ)?[\s　]*)+/, "");
+    if (kw) return kw;
+  }
+  return shown;
+}
+function sortFoodGroups(groupList) {
+  const keyed = groupList.map(g => ({ g, k: foodSortKey(g) }));
+  keyed.sort((a, b) => FOOD_COLLATOR.compare(a.k, b.k) ||
+                       ((a.g[0].order || 9999) - (b.g[0].order || 9999)));
+  keyed.forEach((x, i) => { groupList[i] = x.g; });
 }
 
 function renderFoodRow(it) {
